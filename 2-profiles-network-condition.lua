@@ -28,6 +28,15 @@ local STATES = {
 }
 
 userpatch.registerPatchPluginFunc("profiles", function(plugin)
+    -- registerPatchPluginFunc's patch_func receives the plugin *class*
+    -- (loaded once and shared across every document/instance), and runs
+    -- again each time a new instance is created (i.e. every book you open).
+    -- Guard against re-wrapping an already-patched class, or each new
+    -- instantiation stacks another wrapper layer, duplicating the menu
+    -- entry once more per book opened.
+    if plugin._network_condition_patched then return end
+    plugin._network_condition_patched = true
+
     -- 1. Menu: append the new condition to the doc-conditional auto-execute
     -- sub-menu built by Profiles:genAutoExecDocConditionalMenuItem. Wraps
     -- (rather than duplicates) the original menu builder.
