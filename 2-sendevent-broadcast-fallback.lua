@@ -9,13 +9,25 @@
 -- event. This never changes behavior for an event that already had a
 -- consumer via the normal path.
 --
+-- Scoped to Dispatcher:execute's own sendEvent calls only (swapped in for
+-- the duration of that one synchronous call, then restored), rather than
+-- replacing UIManager:sendEvent globally: sendEvent is also the delivery
+-- path for plenty of core, non-Dispatcher events (Resume, FlushSettings,
+-- etc.) that are deliberately targeted at just the topmost widget, and a
+-- global broadcast fallback there reaches handlers that were never meant
+-- to run outside that widget being topmost - up to and including waking
+-- background subprocess work at moments (e.g. app suspend/resume) where
+-- that's unsafe. Dispatcher:execute is a single non-yielding, synchronous
+-- loop of sendEvent calls, so save/restore around it is race-free.
+--
 -- Mirrors the current body of UIManager:sendEvent (frontend/ui/uimanager.lua)
 -- verbatim up to its normal return points; keep in sync if upstream changes
 -- that function.
 
+local Dispatcher = require("dispatcher")
 local UIManager = require("ui/uimanager")
 
-UIManager.sendEvent = function(self, event)
+local function sendEventWithBroadcastFallback(self, event)
     local top_widget
     local checked_widgets = {}
     for i = #self._window_stack, 1, -1 do
@@ -70,4 +82,16 @@ UIManager.sendEvent = function(self, event)
     -- Nothing in the normal targeted-delivery path consumed the event -
     -- give every widget a chance rather than silently dropping it.
     self:broadcastEvent(event)
+end
+
+local orig_execute = Dispatcher.execute
+
+Dispatcher.execute = function(self, settings, exec_props)
+    local orig_sendEvent = UIManager.sendEvent
+    UIManager.sendEvent = sendEventWithBroadcastFallback
+    local ok, err = pcall(orig_execute, self, settings, exec_props)
+    UIManager.sendEvent = orig_sendEvent
+    if not ok then
+        error(err)
+    end
 end
