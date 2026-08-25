@@ -1,8 +1,18 @@
 -- Before the device suspends: turn Wi-Fi on, broadcast PreSuspendSync once
 -- connected (registered as a Profiles auto-exec trigger, "before sleep,
--- with Wi-Fi") so a bound profile can run sync actions, then turn Wi-Fi
--- back off - unless it was already on before this ran, in which case it's
--- not this patch's to turn off - and let suspend proceed.
+-- with Wi-Fi") so a bound profile can run sync actions, then let suspend
+-- proceed. We never disable Wi-Fi ourselves: on devices whose Suspend
+-- handler routes through Device:onPowerEvent (Kobo, Cervantes,
+-- PocketBook, reMarkable, Kindle, Sony-PRSTUX, SDL), core already
+-- unconditionally disables Wi-Fi there if it's on, so doing it ourselves
+-- first only duplicates that. On Android, which has no such routing (its
+-- Suspend handler is just powerd:beforeSuspend(), which never touches
+-- Wi-Fi), NetworkMgr:disableWifi() doesn't even disable anything - Android
+-- has no programmatic Wi-Fi toggle, so it opens the system Wi-Fi Settings
+-- screen instead (see device/android/device.lua's turnOnWifi/turnOffWifi,
+-- both just android.openWifiSettings()). Calling it ourselves there just
+-- means "our own sync finished" involuntarily bounces the reader to
+-- Settings, once per sleep cycle, for no actual effect.
 --
 -- Hooks into UIManager.event_handlers.Suspend, not the broadcast
 -- Event:new("Suspend"): by the time that broadcast fires, the core suspend
@@ -68,12 +78,6 @@ local function wrapSuspendHandler()
         end
         UIManager:scheduleIn(FALLBACK_TIMEOUT_SECONDS, fallback_task)
 
-        -- Snapshot this before the call below: once connected, we can no
-        -- longer tell "was already on" apart from "we just turned it on".
-        local was_already_connected = NetworkMgr:isWifiOn() and NetworkMgr:isConnected()
-            and NetworkMgr:hasLeaseForCurrentNetwork()
-        logger.info("BeforeSleep: Wi-Fi was already connected:", was_already_connected)
-
         NetworkMgr:turnOnWifiAndWaitForConnection(function()
             logger.info("BeforeSleep: Wi-Fi connected, broadcasting PreSuspendSync")
             -- Broadcast before showing our own message: Dispatcher routes
@@ -87,13 +91,7 @@ local function wrapSuspendHandler()
                 text = _("Syncing before sleep…"),
                 timeout = 3,
             })
-            if was_already_connected then
-                logger.info("BeforeSleep: leaving Wi-Fi on, we didn't turn it on")
-                proceedToSuspend()
-            else
-                logger.info("BeforeSleep: disabling the Wi-Fi we turned on")
-                NetworkMgr:disableWifi(proceedToSuspend)
-            end
+            proceedToSuspend()
         end)
     end
 
