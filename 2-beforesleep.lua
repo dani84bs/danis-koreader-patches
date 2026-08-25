@@ -41,6 +41,25 @@ local _ = require("gettext")
 local FALLBACK_TIMEOUT_SECONDS = 300
 local EVENT_PRE_SUSPEND_SYNC = "PreSuspendSync"
 
+-- Dispatcher:execute is fire-and-forget: broadcasting PreSuspendSync only
+-- guarantees bound actions have *started*, not finished. An action that
+-- kicks off its own async work (a subprocess, a scheduled HTTP call) needs
+-- real wall-clock time on the UI loop to actually complete - confirmed live
+-- (AnnotationSync + reading-stats sync both bound to the same profile):
+-- proceeding to suspend ~100ms after the broadcast cut both off mid-sync,
+-- with nothing landing on the remote server. This grace window keeps Wi-Fi
+-- and the UI loop alive long enough for that work to actually land, at the
+-- cost of not suspending as fast as a plain power-button press otherwise
+-- would.
+--
+-- Smaller than FALLBACK_TIMEOUT_SECONDS, on purpose: that one guards a rare
+-- case (Wi-Fi never connects at all) where failing fast toward suspend is
+-- fine. A slow or hung sync action is the common case here (AnnotationSync's
+-- own *failure* path alone took ~26s live) - trading battery/wake time for
+-- sync reliability, but still leaving a 120s margin under the fallback so a
+-- properly hung sync doesn't eat the full 300s budget too.
+local SYNC_GRACE_SECONDS = 180
+
 local suspend_handler_wrapped = false
 
 local function wrapSuspendHandler()
@@ -89,9 +108,9 @@ local function wrapSuspendHandler()
             UIManager:broadcastEvent(Event:new(EVENT_PRE_SUSPEND_SYNC))
             UIManager:show(InfoMessage:new{
                 text = _("Syncing before sleep…"),
-                timeout = 3,
+                timeout = SYNC_GRACE_SECONDS,
             })
-            proceedToSuspend()
+            UIManager:scheduleIn(SYNC_GRACE_SECONDS, proceedToSuspend)
         end)
     end
 
